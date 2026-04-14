@@ -42,7 +42,11 @@ class ChatManager(DirectObject.DirectObject):
     def __init__(self, cr, localAvatar):
         self.cr = cr
         self.localAvatar = localAvatar
-        self.wantBackgroundFocus = 1
+        self.openChatHotkey = ConfigVariableString('open-chat-key', 't').value.strip()
+        if self.openChatHotkey.lower() in ('', 'none', 'disabled'):
+            self.openChatHotkey = None
+        self.wantBackgroundFocus = 0
+        self.resumeAvatarControlsOnChatExit = 0
         self.__scObscured = 0
         self.__normalObscured = 0
         self.openChatWarning = None
@@ -213,9 +217,7 @@ class ChatManager(DirectObject.DirectObject):
     def enterMainMenu(self):
         self.checkObscurred()
         if self.localAvatar.canChat() or self.cr.wantMagicWords:
-            if self.wantBackgroundFocus:
-                self.chatInputNormal.chatEntry['backgroundFocus'] = 1
-            self.acceptOnce('enterNormalChat', self.fsm.request, ['normalChat'])
+            self.__acceptTypedChatRequest('normalChat')
 
     def checkObscurred(self):
         if not self.__scObscured:
@@ -226,9 +228,7 @@ class ChatManager(DirectObject.DirectObject):
     def exitMainMenu(self):
         self.scButton.hide()
         self.normalButton.hide()
-        self.ignore('enterNormalChat')
-        if self.wantBackgroundFocus:
-            self.chatInputNormal.chatEntry['backgroundFocus'] = 0
+        self.__clearTypedChatRequest()
 
     def whisperTo(self, avatarName, avatarId, playerId = None):
         self.fsm.request('whisper', [avatarName, avatarId, playerId])
@@ -243,26 +243,29 @@ class ChatManager(DirectObject.DirectObject):
         self.checkObscurred()
         if self.wantBackgroundFocus:
             self.chatInputNormal.chatEntry['backgroundFocus'] = 0
+        self.__suspendAvatarControls()
         base.localAvatar.chatMgr.chatInputWhiteList.activateByData()
 
     def exitWhiteListOpenChat(self):
-        pass
+        self.__resumeAvatarControls()
 
     def enterWhiteListAvatarChat(self, receiverId):
         if self.wantBackgroundFocus:
             self.chatInputNormal.chatEntry['backgroundFocus'] = 0
+        self.__suspendAvatarControls()
         base.localAvatar.chatMgr.chatInputWhiteList.activateByData(receiverId, 0)
 
     def exitWhiteListAvatarChat(self):
-        pass
+        self.__resumeAvatarControls()
 
     def enterWhiteListPlayerChat(self, receiverId):
         if self.wantBackgroundFocus:
             self.chatInputNormal.chatEntry['backgroundFocus'] = 0
+        self.__suspendAvatarControls()
         base.localAvatar.chatMgr.chatInputWhiteList.activateByData(receiverId, 1)
 
     def exitWhiteListPlayerChat(self):
-        pass
+        self.__resumeAvatarControls()
 
     def enterWhisper(self, avatarName, avatarId, playerId = None):
         self.whisperScButton['extraArgs'] = [avatarName, avatarId, playerId]
@@ -314,13 +317,9 @@ class ChatManager(DirectObject.DirectObject):
         self.refreshWhisperFrame()
         if avatarUnderstandable or playerUnderstandable:
             if playerId and not chatToToon:
-                if self.wantBackgroundFocus:
-                    self.chatInputNormal.chatEntry['backgroundFocus'] = 1
-                self.acceptOnce('enterNormalChat', self.fsm.request, ['whisperChatPlayer', [avatarName, playerId]])
+                self.__acceptTypedChatRequest('whisperChatPlayer', [avatarName, playerId])
             elif online and chatToToon:
-                if self.wantBackgroundFocus:
-                    self.chatInputNormal.chatEntry['backgroundFocus'] = 1
-                self.acceptOnce('enterNormalChat', self.fsm.request, ['whisperChat', [avatarName, avatarId]])
+                self.__acceptTypedChatRequest('whisperChat', [avatarName, avatarId])
         if ConfigVariableBool('force-typed-whisper-enabled', 0).value:
             self.whisperButton['state'] = 'normal'
             self.enablewhisperButton()
@@ -340,8 +339,7 @@ class ChatManager(DirectObject.DirectObject):
 
     def exitWhisper(self):
         self.whisperFrame.hide()
-        self.ignore('enterNormalChat')
-        self.chatInputNormal.chatEntry['backgroundFocus'] = 0
+        self.__clearTypedChatRequest()
 
     def enterWhisperSpeedChat(self, avatarId):
         self.whisperFrame.show()
@@ -364,21 +362,25 @@ class ChatManager(DirectObject.DirectObject):
         self.chatInputSpeedChat.hide()
 
     def enterWhisperChat(self, avatarName, avatarId):
+        self.__suspendAvatarControls()
         result = self.chatInputNormal.activateByData(avatarId)
         return result
 
     def exitWhisperChat(self):
         self.chatInputNormal.deactivate()
+        self.__resumeAvatarControls()
 
     def enterWhisperChatPlayer(self, avatarName, playerId):
         playerInfo = base.cr.playerFriendsManager.getFriendInfo(playerId)
         if playerInfo:
             avatarName = playerInfo.playerName
+        self.__suspendAvatarControls()
         result = self.chatInputNormal.activateByData(playerId, 1)
         return result
 
     def exitWhisperChatPlayer(self):
         self.chatInputNormal.deactivate()
+        self.__resumeAvatarControls()
 
     def enterSpeedChat(self):
         messenger.send('enterSpeedChat')
@@ -395,12 +397,47 @@ class ChatManager(DirectObject.DirectObject):
         self.normalButton.hide()
         self.chatInputSpeedChat.hide()
 
+    def __acceptTypedChatRequest(self, requestName, requestArgs = None):
+        self.acceptOnce('enterNormalChat', self.__handleTypedChatRequest, [requestName, requestArgs])
+        if self.wantBackgroundFocus:
+            self.chatInputNormal.chatEntry['backgroundFocus'] = 1
+        else:
+            self.chatInputNormal.chatEntry['backgroundFocus'] = 0
+            if self.openChatHotkey:
+                self.acceptOnce(self.openChatHotkey, self.__handleTypedChatRequest, [requestName, requestArgs])
+
+    def __clearTypedChatRequest(self):
+        self.ignore('enterNormalChat')
+        if self.openChatHotkey:
+            self.ignore(self.openChatHotkey)
+        self.chatInputNormal.chatEntry['backgroundFocus'] = 0
+
+    def __handleTypedChatRequest(self, requestName, requestArgs = None):
+        messenger.send('wakeup')
+        if requestArgs is None:
+            self.fsm.request(requestName)
+        else:
+            self.fsm.request(requestName, requestArgs)
+
+    def __suspendAvatarControls(self):
+        self.resumeAvatarControlsOnChatExit = 0
+        if self.localAvatar.avatarControlsEnabled:
+            self.localAvatar.disableAvatarControls()
+            self.resumeAvatarControlsOnChatExit = 1
+
+    def __resumeAvatarControls(self):
+        if self.resumeAvatarControlsOnChatExit:
+            self.localAvatar.enableAvatarControls()
+            self.resumeAvatarControlsOnChatExit = 0
+
     def enterNormalChat(self):
+        self.__suspendAvatarControls()
         result = self.chatInputNormal.activateByData()
         return result
 
     def exitNormalChat(self):
         self.chatInputNormal.deactivate()
+        self.__resumeAvatarControls()
 
     def enterOpenChatWarning(self):
         self.notify.error('called enterOpenChatWarning() on parent class')

@@ -23,6 +23,7 @@ class LocalAvatar(DistributedAvatar.DistributedAvatar, DistributedSmoothNode.Dis
     notify = DirectNotifyGlobal.directNotify.newCategory('LocalAvatar')
     wantDevCameraPositions = ConfigVariableBool('want-dev-camera-positions', 0).value
     wantMouse = ConfigVariableBool('want-mouse', 0).value
+    wantWASD = ConfigVariableBool('want-WASD', True).value
     sleepTimeout = ConfigVariableInt('sleep-timeout', 120).value
     swimTimeout = ConfigVariableInt('afk-timeout', 600).value
     __enableMarkerPlacement = ConfigVariableBool('place-markers', 0).value
